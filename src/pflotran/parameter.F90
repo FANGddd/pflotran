@@ -3,6 +3,7 @@ module Parameter_module
 #include "petsc/finclude/petscsys.h"
   use petscsys
   use PFLOTRAN_Constants_module
+  use Dataset_Base_class
 
   implicit none
 
@@ -11,8 +12,8 @@ module Parameter_module
   type, public :: parameter_type
     character(len=MAXWORDLENGTH) :: name
     PetscInt :: id
-    PetscReal :: value
-    character(len=MAXWORDLENGTH) :: dataset_name
+    class(dataset_base_type), pointer :: dataset
+    character(len=MAXWORDLENGTH) :: units
     type(parameter_type), pointer :: next
   end type parameter_type
 
@@ -39,8 +40,8 @@ function ParameterCreate()
   allocate(parameter)
   parameter%name = ''
   parameter%id = UNINITIALIZED_INTEGER
-  parameter%value = UNINITIALIZED_DOUBLE
-  parameter%dataset_name = ''
+  parameter%units = ''
+  nullify(parameter%dataset)
   nullify(parameter%next)
   ParameterCreate => parameter
 
@@ -65,6 +66,7 @@ subroutine ParameterRead(parameter,input,option)
   type(option_type) :: option
 
   character(len=MAXWORDLENGTH) :: keyword
+  character(len=MAXWORDLENGTH) :: word
   character(len=MAXSTRINGLENGTH) :: error_str
 
   error_str = 'PARAMETER'
@@ -87,11 +89,17 @@ subroutine ParameterRead(parameter,input,option)
         call InputReadWord(input,option,parameter%name,PETSC_TRUE)
         call InputErrorMsg(input,option,keyword,error_str)
       case('VALUE')
-        call InputReadDouble(input,option,parameter%value)
-        call InputErrorMsg(input,option,keyword,error_str)
+        parameter%dataset => DatasetAsciiCreate()
+        parameter%dataset%array_width = 1
+        parameter%dataset%dataset_type = DATASET_REAL
+        call DatasetAsciiReadSingle(parameter%dataset,input, &
+                                    parameter%units,'',error_string,option)
       case('DATASET')
-        call InputReadWord(input,option,parameter%dataset_name,PETSC_TRUE)
-        call InputErrorMsg(input,option,keyword,error_str)
+        parameter%dataset => DatasetBaseCreate()
+        call InputReadWord(input,option,parameter%dataset%name,PETSC_TRUE)
+        input%err_buf2 = trim(keyword) // ', DATASET'
+        input%err_buf = 'dataset name'
+        call InputErrorMsg(input,option)
       case default
         call InputKeywordUnrecognized(input,keyword,error_str,option)
     end select
@@ -104,8 +112,7 @@ subroutine ParameterRead(parameter,input,option)
     call PrintErrMsg(option)
   endif
 
-  if (Uninitialized(parameter%value) .and. &
-     len_trim(parameter%dataset_name) == 0) then
+  if (.not.associated(parameter%dataset)) then
     option%io_buffer = 'No VALUE or DATASET specified for a PARAMETER "' // &
       trim(parameter%name) // '" in the input file.'
     call PrintErrMsg(option)
