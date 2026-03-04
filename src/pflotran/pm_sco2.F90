@@ -62,7 +62,6 @@ module PM_SCO2_class
     procedure, public :: UpdateSolution => PMSCO2UpdateSolution
     procedure, public :: UpdateAuxVars => PMSCO2UpdateAuxVars
     procedure, public :: MaxChange => PMSCO2MaxChange
-    procedure, public :: ComputeMassBalance => PMSCO2ComputeMassBalance
     procedure, public :: InputRecord => PMSCO2InputRecord
     procedure, public :: CheckpointBinary => PMSCO2CheckpointBinary
     procedure, public :: RestartBinary => PMSCO2RestartBinary
@@ -192,6 +191,7 @@ subroutine PMSCO2SetFlowMode(pm,pm_well,option)
 
 
   option%iflowmode = SCO2_MODE
+  option%flowmode = 'sco2'
 
   ! liquid, gas, precipitate composite properties
   option%nphase = 3
@@ -366,6 +366,9 @@ subroutine PMSCO2ReadSimOptionsBlock(this,input)
         sco2_zero_rxn_source_w_no_gas = PETSC_TRUE
       case('UPDATE_SURFACE_TENSION')
         sco2_update_surface_tension = PETSC_TRUE
+      case('VAPOR_PRESSURE_LOWERING_PC_EXP')
+        call InputReadDouble(input,option,sco2_vap_pres_lowering_pc_exp)
+        call InputErrorMsg(input,option,keyword,error_string)
       case default
         call InputKeywordUnrecognized(input,keyword,'SCO2 Mode',option)
     end select
@@ -865,9 +868,9 @@ subroutine PMSCO2UpdateTimestep(this,update_dt, &
         value = this%max_salt_mass_change
         governor_value = this%salt_mass_change_governor
       else
-        string = 'Newton Iterations'
-        value = num_newton_iterations
-        governor_value = iacceleration + 0.d0
+        string = 'excessive Newton iterations'
+        value = dble(num_newton_iterations)
+        governor_value = dble(iacceleration)
       endif
       string = ' Dt limited by ' // trim(string) // ': Val=' // &
         trim(StringWriteF('(es10.3)',value)) // ', Gov=' // &
@@ -1749,7 +1752,7 @@ subroutine PMSCO2CheckConvergence(this,snes,it,xnorm,unorm,fnorm, &
   type(sco2_auxvar_type) :: sco2_auxvar
   class(pm_well_type), pointer :: cur_well
   PetscReal, pointer :: r_p(:)
-  PetscReal, pointer :: accum2_p(:)
+  PetscReal, pointer :: accum_tpdt_p(:)
   PetscReal, pointer :: dX_p(:)
   PetscInt :: local_id, ghosted_id, natural_id
   PetscInt :: offset, ival, idof, itol
@@ -1829,7 +1832,7 @@ subroutine PMSCO2CheckConvergence(this,snes,it,xnorm,unorm,fnorm, &
   endif
   if (this%check_post_convergence) then
     call VecGetArrayRead(field%flow_r,r_p,ierr);CHKERRQ(ierr)
-    call VecGetArrayRead(field%flow_accum2,accum2_p,ierr);CHKERRQ(ierr)
+    call VecGetArrayRead(field%flow_accum_tpdt,accum_tpdt_p,ierr);CHKERRQ(ierr)
     call VecGetArrayRead(field%flow_dxx,dX_p,ierr);CHKERRQ(ierr)
     converged_abs_residual_flag = PETSC_TRUE
     converged_abs_residual_real = 0.d0
@@ -1856,7 +1859,7 @@ subroutine PMSCO2CheckConvergence(this,snes,it,xnorm,unorm,fnorm, &
           converged_scaled = PETSC_TRUE
 
           residual = r_p(ival)
-          accumulation = accum2_p(ival)
+          accumulation = accum_tpdt_p(ival)
           update = dX_p(ival)
 
           if (sco2_thermal .and. sco2_fixed_temp_gradient) then
@@ -2140,7 +2143,7 @@ subroutine PMSCO2CheckConvergence(this,snes,it,xnorm,unorm,fnorm, &
 
         ! ! infinity norms on residual
          R = dabs(r_p(ival))
-         A = dabs(accum2_p(ival))
+         A = dabs(accum_tpdt_p(ival))
 
          if (A > 1.d0) then
            R_A = R/A
@@ -2176,7 +2179,7 @@ subroutine PMSCO2CheckConvergence(this,snes,it,xnorm,unorm,fnorm, &
       enddo
     endif
     call VecRestoreArrayRead(field%flow_r,r_p,ierr);CHKERRQ(ierr)
-    call VecRestoreArrayRead(field%flow_accum2,accum2_p, &
+    call VecRestoreArrayRead(field%flow_accum_tpdt,accum_tpdt_p, &
                                 ierr);CHKERRQ(ierr)
     call VecRestoreArrayRead(field%flow_dxx,dX_p,ierr);CHKERRQ(ierr)
 
@@ -2528,26 +2531,6 @@ subroutine PMSCO2MaxChange(this)
   this%max_temperature_change = max_change_global(6)
 
 end subroutine PMSCO2MaxChange
-
-! ************************************************************************** !
-
-subroutine PMSCO2ComputeMassBalance(this,mass_balance_array)
-  !
-  ! Author: Michael Nole
-  ! Date: 01/26/24
-  !
-
-  use SCO2_module, only : SCO2ComputeMassBalance
-
-  implicit none
-
-  class(pm_sco2_type) :: this
-  PetscReal :: mass_balance_array(:)
-  PetscReal :: mass_trapped(this%realization%option%nphase)
-
-  call SCO2ComputeMassBalance(this%realization,mass_balance_array,mass_trapped)
-
-end subroutine PMSCO2ComputeMassBalance
 
 ! ************************************************************************** !
 

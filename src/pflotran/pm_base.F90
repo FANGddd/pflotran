@@ -63,7 +63,6 @@ module PM_Base_class
     procedure, public :: UpdateSolution => PMBaseThisOnly
     procedure, public :: UpdateAuxVars => PMBaseThisOnly
     procedure, public :: MaxChange => PMBaseThisOnly
-    procedure, public :: ComputeMassBalance => PMBaseComputeMassBalance
     procedure, public :: Destroy => PMBaseDestroy
     procedure, public :: RHSFunction => PMBaseRHSFunction
     procedure, public :: IFunction => PMBaseIFunction
@@ -444,16 +443,6 @@ end function PMBaseFunctionThisOnly
 
 ! ************************************************************************** !
 
-subroutine PMBaseComputeMassBalance(this,mass_balance_array)
-  implicit none
-  class(pm_base_type) :: this
-  PetscReal :: mass_balance_array(:)
-  call this%PrintErrMsg('PMBaseComputeMassBalance')
-end subroutine PMBaseComputeMassBalance
-
-
-! ************************************************************************** !
-
 subroutine PMBaseInitializeSolver(this)
   !
   ! Author: Glenn Hammond
@@ -569,10 +558,11 @@ end subroutine PMBasePrintErrMsg
 
 subroutine PMBaseDestroy(this)
 
-  implicit none
-  class(pm_base_type) :: this
+  use Petsc_Utility_module
 
-  PetscErrorCode :: ierr
+  implicit none
+
+  class(pm_base_type) :: this
 
   nullify(this%option)
   nullify(this%output_option)
@@ -580,9 +570,7 @@ subroutine PMBaseDestroy(this)
   nullify(this%next)
   call SolverDestroy(this%solver)
   call DebugDestroy(this%debug)
-  if (.not.PetscObjectIsNull(this%linear_system_scaling_vec)) then
-    call VecDestroy(this%linear_system_scaling_vec,ierr);CHKERRQ(ierr)
-  endif
+  call PUVecDestroy(this%linear_system_scaling_vec)
 
 end subroutine PMBaseDestroy
 

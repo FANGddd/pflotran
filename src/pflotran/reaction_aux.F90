@@ -27,6 +27,11 @@ module Reaction_Aux_module
   PetscInt, parameter, public :: ACT_COEF_ALGORITHM_NEWTON = 4
   PetscInt, parameter, public :: NO_BDOT = 5
 
+  ! electrical conductivity algorithm
+  PetscInt, parameter, public :: ELEC_COND_LINEAR = 1
+  PetscInt, parameter, public :: ELEC_COND_PSEUDO_LINEAR = 2
+  PetscInt, parameter, public :: ELEC_COND_MOBILITY = 3
+
   type, public :: species_idx_type
     PetscInt :: h2o_aq_id
     PetscInt :: h_ion_id
@@ -117,45 +122,51 @@ module Reaction_Aux_module
     PetscReal, pointer :: conc(:)
   end type guess_constraint_type
 
+  type, public :: rt_print_type
+    PetscBool :: all_species
+    PetscBool :: all_primary_species
+    PetscBool :: all_secondary_species
+    PetscBool :: pH
+    PetscBool :: Eh
+    PetscBool :: pe
+    PetscBool :: O2
+    PetscBool :: kd
+    PetscBool :: total_sorb
+    PetscBool :: total_sorb_mobile
+    PetscBool :: h2o_act_coef
+    PetscBool :: act_coefs
+    PetscBool :: total_component
+    PetscBool :: free_ion
+    PetscBool :: total_bulk ! total in aq and sorbed phases
+    PetscBool :: total_mass_kg
+    PetscBool :: age
+    PetscBool :: ionic_strength
+    PetscBool :: auxiliary
+    PetscBool :: verbose_constraints
+    PetscBool :: electrical_conductivity
+    PetscInt :: free_conc_type
+    PetscInt :: tot_conc_type
+    PetscInt :: secondary_conc_type
+  end type rt_print_type
+
   type, public, extends(reaction_base_type) :: reaction_rt_type
     character(len=MAXSTRINGLENGTH) :: database_filename
+    character(len=MAXSTRINGLENGTH) :: mobility_database_filename
     PetscBool :: read_reaction_database
     PetscReal :: truncated_concentration
     PetscBool :: check_update
-    PetscBool :: print_all_species
-    PetscBool :: print_all_primary_species
-    PetscBool :: print_all_secondary_species
-    PetscBool :: print_pH
-    PetscBool :: print_Eh
-    PetscBool :: print_pe
-    PetscBool :: print_O2
-    PetscBool :: print_kd
-    PetscBool :: print_total_sorb
-    PetscBool :: print_total_sorb_mobile
-    PetscBool :: print_h2o_act_coef
-    PetscBool :: print_act_coefs
-    PetscBool :: print_total_component
-    PetscBool :: print_free_ion
-    PetscBool :: print_total_bulk ! total in aq and sorbed phases
     PetscBool :: initialize_with_molality
-    PetscBool :: print_age
-    PetscBool :: print_ionic_strength
-    PetscBool :: print_auxiliary
-    PetscBool :: print_verbose_constraints
     PetscBool :: use_geothermal_hpt
-    PetscInt :: print_free_conc_type
-    PetscInt :: print_tot_conc_type
-    PetscInt :: print_secondary_conc_type
-    PetscBool :: print_total_mass_kg
     PetscInt :: num_dbase_temperatures
     PetscInt :: num_dbase_parameters
-
     PetscInt :: logging_verbosity
     PetscInt :: maximum_reaction_cuts
     PetscInt :: maximum_reaction_iterations
     PetscInt :: io_rank
     PetscBool :: stop_on_rreact_failure
     PetscBool :: use_total_as_guess
+
+    type(rt_print_type), pointer :: print
 
     PetscReal, pointer :: dbase_temperatures(:)
     type(species_idx_type), pointer :: species_idx
@@ -171,6 +182,7 @@ module Reaction_Aux_module
     type(generic_parameter_type), pointer :: gas_diffusion_coefficients
     PetscInt :: act_coef_update_frequency
     PetscInt :: act_coef_update_algorithm
+    PetscInt :: elec_cond_method
     PetscBool :: checkpoint_activity_coefs
     PetscBool :: act_coef_use_bdot
     PetscBool :: use_activity_h2o
@@ -203,7 +215,9 @@ module Reaction_Aux_module
     PetscBool, pointer :: primary_species_print(:)
     PetscReal, pointer :: primary_spec_a0(:)
     PetscReal, pointer :: primary_spec_Z(:)
+    PetscReal, pointer :: primary_spec_mobility(:)
     PetscReal, pointer :: primary_spec_molar_wt(:)
+    PetscBool, pointer :: primary_total_can_be_negative(:)
 
     ! aqueous complexes
     PetscInt :: neqcplx
@@ -217,6 +231,7 @@ module Reaction_Aux_module
     PetscReal, pointer :: eqcplxh2ostoich(:)  ! stoichiometry of water, if present
     PetscReal, pointer :: eqcplx_a0(:)  ! Debye-Huckel constant
     PetscReal, pointer :: eqcplx_Z(:)
+    PetscReal, pointer :: eqcplx_mobility(:)
     PetscReal, pointer :: eqcplx_molar_wt(:)
     PetscReal, pointer :: eqcplx_logK(:)
     PetscReal, pointer :: eqcplx_logKcoef(:,:)
@@ -345,6 +360,8 @@ module Reaction_Aux_module
             ReactionAuxCreateIonExchCation, &
             ReactionAuxInputRecord, &
             ReactionAuxNetworkToStoich, &
+            ReactionOutputRequiresDatabase, &
+            ReactionAuxTotalCanBeNegative, &
             ReactionAuxDestroyAux
 
 contains
@@ -368,45 +385,50 @@ function ReactionAuxCreateAux()
   call ReactionBaseInit(reaction)
 
   reaction%database_filename = ''
+  reaction%mobility_database_filename = ''
   reaction%num_dbase_temperatures = 0
   nullify(reaction%dbase_temperatures)
 
   reaction%act_coef_use_bdot = PETSC_TRUE
   reaction%act_coef_update_frequency = ACT_COEF_FREQUENCY_OFF
   reaction%act_coef_update_algorithm = ACT_COEF_ALGORITHM_LAG
+  reaction%elec_cond_method = UNINITIALIZED_INTEGER
   reaction%checkpoint_activity_coefs = PETSC_TRUE
-  reaction%print_all_species = PETSC_FALSE
-  reaction%print_all_primary_species = PETSC_FALSE
-  reaction%print_all_secondary_species = PETSC_FALSE
-  reaction%print_pH = PETSC_FALSE
-  reaction%print_Eh = PETSC_FALSE
-  reaction%print_pe = PETSC_FALSE
-  reaction%print_O2 = PETSC_FALSE
-  reaction%print_kd = PETSC_FALSE
-  reaction%print_total_sorb = PETSC_FALSE
-  reaction%print_total_sorb_mobile = PETSC_FALSE
-  reaction%print_h2o_act_coef = PETSC_FALSE
-  reaction%print_act_coefs = PETSC_FALSE
   reaction%truncated_concentration = UNINITIALIZED_DOUBLE
   reaction%check_update = PETSC_TRUE
   reaction%read_reaction_database = PETSC_FALSE
   reaction%use_activity_h2o = PETSC_FALSE
   reaction%calculate_tracer_age = PETSC_FALSE
   reaction%calculate_water_age = PETSC_FALSE
-  reaction%print_age = PETSC_FALSE
-  reaction%print_ionic_strength = PETSC_FALSE
-  reaction%print_auxiliary = PETSC_FALSE
-  reaction%print_verbose_constraints = PETSC_FALSE
-  reaction%print_total_component = PETSC_FALSE
-  reaction%print_free_ion = PETSC_FALSE
-  reaction%print_total_bulk = PETSC_FALSE
   reaction%use_geothermal_hpt = PETSC_FALSE
-  reaction%print_total_mass_kg = PETSC_FALSE
 
   reaction%initialize_with_molality = PETSC_FALSE
-  reaction%print_free_conc_type = UNINITIALIZED_INTEGER
-  reaction%print_tot_conc_type = UNINITIALIZED_INTEGER
-  reaction%print_secondary_conc_type = UNINITIALIZED_INTEGER
+
+  allocate(reaction%print)
+  reaction%print%all_species = PETSC_FALSE
+  reaction%print%all_primary_species = PETSC_FALSE
+  reaction%print%all_secondary_species = PETSC_FALSE
+  reaction%print%pH = PETSC_FALSE
+  reaction%print%Eh = PETSC_FALSE
+  reaction%print%pe = PETSC_FALSE
+  reaction%print%O2 = PETSC_FALSE
+  reaction%print%kd = PETSC_FALSE
+  reaction%print%total_sorb = PETSC_FALSE
+  reaction%print%total_sorb_mobile = PETSC_FALSE
+  reaction%print%total_mass_kg = PETSC_FALSE
+  reaction%print%h2o_act_coef = PETSC_FALSE
+  reaction%print%act_coefs = PETSC_FALSE
+  reaction%print%age = PETSC_FALSE
+  reaction%print%ionic_strength = PETSC_FALSE
+  reaction%print%auxiliary = PETSC_FALSE
+  reaction%print%verbose_constraints = PETSC_FALSE
+  reaction%print%total_component = PETSC_FALSE
+  reaction%print%free_ion = PETSC_FALSE
+  reaction%print%total_bulk = PETSC_FALSE
+  reaction%print%electrical_conductivity = PETSC_FALSE
+  reaction%print%free_conc_type = UNINITIALIZED_INTEGER
+  reaction%print%tot_conc_type = UNINITIALIZED_INTEGER
+  reaction%print%secondary_conc_type = UNINITIALIZED_INTEGER
 
   reaction%logging_verbosity = 0
   reaction%maximum_reaction_cuts = 10
@@ -452,7 +474,9 @@ function ReactionAuxCreateAux()
   reaction%offset_immobile = UNINITIALIZED_INTEGER
   nullify(reaction%primary_spec_a0)
   nullify(reaction%primary_spec_Z)
+  nullify(reaction%primary_spec_mobility)
   nullify(reaction%primary_spec_molar_wt)
+  nullify(reaction%primary_total_can_be_negative)
 
   reaction%neqcplx = 0
   nullify(reaction%eqcplxspecid)
@@ -461,6 +485,7 @@ function ReactionAuxCreateAux()
   nullify(reaction%eqcplxh2ostoich)
   nullify(reaction%eqcplx_a0)
   nullify(reaction%eqcplx_Z)
+  nullify(reaction%eqcplx_mobility)
   nullify(reaction%eqcplx_molar_wt)
   nullify(reaction%eqcplx_logK)
   nullify(reaction%eqcplx_logKcoef)
@@ -1640,6 +1665,77 @@ end subroutine ReactionAuxDestroyAqSpeciesIndex
 
 ! ************************************************************************** !
 
+subroutine ReactionAuxTotalCanBeNegative(reaction)
+  !
+  ! Deallocates a species index object
+  !
+  ! Author: Glenn Hammond
+  ! Date: 01/29/10
+  !
+
+  implicit none
+
+  class(reaction_rt_type) :: reaction
+
+  PetscInt :: icplx
+  PetscInt :: i
+  PetscInt :: icomp
+
+  allocate(reaction%primary_total_can_be_negative(reaction%naqcomp))
+  reaction%primary_total_can_be_negative = PETSC_FALSE
+
+  do icplx = 1, reaction%neqcplx
+    do i = 1, reaction%eqcplxspecid(0,icplx)
+      icomp = reaction%eqcplxspecid(i,icplx)
+      if (reaction%eqcplxspecid(i,icplx) < 0) then
+        reaction%primary_total_can_be_negative(icomp) = PETSC_TRUE
+      endif
+    enddo
+  enddo
+
+end subroutine ReactionAuxTotalCanBeNegative
+
+! ************************************************************************** !
+
+function ReactionOutputRequiresDatabase(reaction)
+  !
+  ! Determines whether prescribed output requires the reading of the database
+  ! (i.e., full geochemistry).
+  !
+  ! Author: Glenn Hammond
+  ! Date: 01/16/26
+  !
+  implicit none
+
+  class(reaction_rt_type) :: reaction
+
+  PetscBool :: ReactionOutputRequiresDatabase
+
+  type(rt_print_type), pointer :: print
+
+  print => reaction%print
+
+  ReactionOutputRequiresDatabase = &
+    (print%all_secondary_species .or. &
+     print%pH .or. &
+     print%Eh .or. &
+     print%pe .or. &
+     print%O2 .or. &
+!     print%kd .or. &
+!     print%total_sorb .or. &
+!     print%total_sorb_mobile .or. &
+     print%h2o_act_coef .or. &
+     print%act_coefs .or. &
+!     print%total_bulk .or. &
+     print%total_mass_kg .or. &
+     print%ionic_strength .or. &
+     print%verbose_constraints .or. &
+     print%electrical_conductivity)
+
+end function ReactionOutputRequiresDatabase
+
+! ************************************************************************** !
+
 subroutine ReactionAuxDestroyAqSpecies(species)
   !
   ! Deallocates an aqueous species
@@ -1875,6 +1971,8 @@ subroutine ReactionAuxDestroyAux(reaction,option)
   if (.not.associated(reaction)) return
 
   call ReactionBaseStrip(reaction)
+  if (associated(reaction%print)) deallocate(reaction%print)
+  nullify(reaction%print)
 
   !species index
   call ReactionAuxDestroyAqSpeciesIndex(reaction%species_idx)
@@ -1960,7 +2058,9 @@ subroutine ReactionAuxDestroyAux(reaction,option)
 
   call DeallocateArray(reaction%primary_spec_a0)
   call DeallocateArray(reaction%primary_spec_Z)
+  call DeallocateArray(reaction%primary_spec_mobility)
   call DeallocateArray(reaction%primary_spec_molar_wt)
+  call DeallocateArray(reaction%primary_total_can_be_negative)
 
   call DeallocateArray(reaction%eqcplxspecid)
   call DeallocateArray(reaction%eqcplxstoich)

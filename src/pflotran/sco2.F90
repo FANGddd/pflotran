@@ -289,7 +289,8 @@ subroutine SCO2InitializeTimestep(realization)
 
   PetscInt :: ghosted_id, wid, co2_id, lid, gid
   PetscReal :: volume, dt, porosity
-  PetscReal :: water_mass, co2_mass, rxn_mass_chng
+  PetscReal :: water_mass, co2_mass
+  PetscReal :: water_moles_per_m3bulk, co2_moles_per_m3bulk, rxn_moles_chng
 
   option => realization%option
   patch => realization%patch
@@ -308,47 +309,51 @@ subroutine SCO2InitializeTimestep(realization)
     volume = material_auxvars(ghosted_id)%volume
     porosity = sco2_auxvars(ZERO_INTEGER,ghosted_id)%effective_porosity
     if (option%ntrandof > 0) then
-      ! reaction_rate is read in as total mass in SCO2 mode, convert
-      ! to a rate.
+      ! for SCO2, reaction_rate is total moles/m^3 bulk
+      ! need to convert to a rate [moles/m^3 bulk/sec].
       if (sco2_zero_rxn_source_w_no_gas) then
         if (sco2_auxvars(ZERO_INTEGER,ghosted_id)%sat(gid) <= 0.d0) then
           global_auxvars(ghosted_id)%reaction_rate(:) = 0.d0
         endif
       else
+        ! units: [kg water/m^3 pore]
         water_mass = sco2_auxvars(ZERO_INTEGER,ghosted_id)%sat(lid) * &
                     sco2_auxvars(ZERO_INTEGER,ghosted_id)%den_kg(lid) * &
                     sco2_auxvars(ZERO_INTEGER,ghosted_id)%xmass(wid,lid) + &
                     sco2_auxvars(ZERO_INTEGER,ghosted_id)%sat(gid) * &
                     sco2_auxvars(ZERO_INTEGER,ghosted_id)%den_kg(gid) * &
                     sco2_auxvars(ZERO_INTEGER,ghosted_id)%xmass(wid,gid)
-        water_mass = water_mass * porosity * volume
-
+        ! mol/m^3 bulk = kg/m^3 pore * m^3 pore/m^3 bulk / (g/mol * kg/g)
+        water_moles_per_m3bulk = water_mass * porosity / (fmw_comp(1) * 1.d-3)
+        ! units: [kg co2/m^3 pore]
         co2_mass = sco2_auxvars(ZERO_INTEGER,ghosted_id)%sat(lid) * &
                     sco2_auxvars(ZERO_INTEGER,ghosted_id)%den_kg(lid) * &
                     sco2_auxvars(ZERO_INTEGER,ghosted_id)%xmass(co2_id,lid) + &
                     sco2_auxvars(ZERO_INTEGER,ghosted_id)%sat(gid) * &
                     sco2_auxvars(ZERO_INTEGER,ghosted_id)%den_kg(gid) * &
                     sco2_auxvars(ZERO_INTEGER,ghosted_id)%xmass(co2_id,gid)
-        co2_mass = co2_mass * porosity * volume
+        co2_moles_per_m3bulk = co2_mass * porosity / (fmw_comp(2) * 1.d-3)
 
         ! Reaction rate = mineralization rate. positive means sink
-        rxn_mass_chng = global_auxvars(ghosted_id)%reaction_rate(ONE_INTEGER)
-        if (rxn_mass_chng > 0.d0) then
+        ! reaction_rate units coming in: mole/m^3 bulk
+        ! reaction_rate units going out: mole/m^3 bulk/sec
+        rxn_moles_chng = global_auxvars(ghosted_id)%reaction_rate(ONE_INTEGER)
+        if (rxn_moles_chng > 0.d0) then
           ! Don't extract more H2O mass than exists
           global_auxvars(ghosted_id)%reaction_rate(ONE_INTEGER) = &
-                              min(rxn_mass_chng, water_mass) / dt
+                              min(rxn_moles_chng, water_moles_per_m3bulk) / dt
         else
           global_auxvars(ghosted_id)%reaction_rate(ONE_INTEGER) = &
-                              rxn_mass_chng / dt
+                              rxn_moles_chng / dt
         endif
-        rxn_mass_chng = global_auxvars(ghosted_id)%reaction_rate(TWO_INTEGER)
-        if (rxn_mass_chng > 0.d0) then
+        rxn_moles_chng = global_auxvars(ghosted_id)%reaction_rate(TWO_INTEGER)
+        if (rxn_moles_chng > 0.d0) then
           ! Don't extract more CO2 mass than exists
           global_auxvars(ghosted_id)%reaction_rate(TWO_INTEGER) = &
-                              min(rxn_mass_chng, co2_mass) / dt
+                              min(rxn_moles_chng, co2_moles_per_m3bulk) / dt
         else
           global_auxvars(ghosted_id)%reaction_rate(TWO_INTEGER) = &
-                              rxn_mass_chng / dt
+                              rxn_moles_chng / dt
         endif
       endif
     endif
@@ -1392,7 +1397,7 @@ subroutine SCO2UpdateFixedAccum(realization)
   PetscInt :: ghosted_id, local_id, local_start, local_end, natural_id
   PetscInt :: imat
   PetscReal, pointer :: xx_p(:)
-  PetscReal, pointer :: accum_p(:)
+  PetscReal, pointer :: accum_t_p(:)
 
   PetscErrorCode :: ierr
 
@@ -1408,7 +1413,7 @@ subroutine SCO2UpdateFixedAccum(realization)
   material_parameter => patch%aux%Material%material_parameter
 
   call VecGetArrayRead(field%flow_xx,xx_p,ierr);CHKERRQ(ierr)
-  call VecGetArray(field%flow_accum,accum_p,ierr);CHKERRQ(ierr)
+  call VecGetArray(field%flow_accum_t,accum_t_p,ierr);CHKERRQ(ierr)
 
   do local_id = 1, grid%nlmax
     ghosted_id = grid%nL2G(local_id)
@@ -1433,12 +1438,12 @@ subroutine SCO2UpdateFixedAccum(realization)
                              global_auxvars(ghosted_id), &
                              material_auxvars(ghosted_id), &
                              material_parameter%soil_heat_capacity(imat), &
-                             option,accum_p(local_start:local_end))
+                             option,accum_t_p(local_start:local_end))
   enddo
 
 
   call VecRestoreArrayRead(field%flow_xx,xx_p,ierr);CHKERRQ(ierr)
-  call VecRestoreArray(field%flow_accum,accum_p,ierr);CHKERRQ(ierr)
+  call VecRestoreArray(field%flow_accum_t,accum_t_p,ierr);CHKERRQ(ierr)
 
 end subroutine SCO2UpdateFixedAccum
 
@@ -1581,7 +1586,7 @@ subroutine SCO2Residual(snes,xx,r,realization,pm_well,debug,ierr)
   PetscInt :: co2_id, sid, wid
 
   PetscReal, pointer :: r_p(:)
-  PetscReal, pointer :: accum_p(:), accum_p2(:)
+  PetscReal, pointer :: accum_t_p(:), accum_t_p2(:)
 
   PetscReal :: qsrc(realization%option%nflowdof)
 
@@ -1654,12 +1659,12 @@ subroutine SCO2Residual(snes,xx,r,realization,pm_well,debug,ierr)
 
   ! Accumulation terms ------------------------------------
   ! accumulation at t(k) (doesn't change during Newton iteration)
-  call VecGetArrayRead(field%flow_accum,accum_p,ierr);CHKERRQ(ierr)
-  r_p = -accum_p
-  call VecRestoreArrayRead(field%flow_accum,accum_p,ierr);CHKERRQ(ierr)
+  call VecGetArrayRead(field%flow_accum_t,accum_t_p,ierr);CHKERRQ(ierr)
+  r_p = -accum_t_p
+  call VecRestoreArrayRead(field%flow_accum_t,accum_t_p,ierr);CHKERRQ(ierr)
 
   ! accumulation at t(k+1)
-  call VecGetArray(field%flow_accum2,accum_p2,ierr);CHKERRQ(ierr)
+  call VecGetArray(field%flow_accum_tpdt,accum_t_p2,ierr);CHKERRQ(ierr)
   do local_id = 1, grid%nlmax  ! For each local node do...
     ghosted_id = grid%nL2G(local_id)
     imat = patch%imat(ghosted_id)
@@ -1672,7 +1677,7 @@ subroutine SCO2Residual(snes,xx,r,realization,pm_well,debug,ierr)
                              material_parameter%soil_heat_capacity(imat), &
                              option,Res)
     r_p(local_start:local_end) =  r_p(local_start:local_end) + Res(:)
-    accum_p2(local_start:local_end) = Res(:)
+    accum_t_p2(local_start:local_end) = Res(:)
   enddo
   ! This is for the convergence check.
   if (sco2_well_coupling == SCO2_FULLY_IMPLICIT_WELL) then
@@ -1686,9 +1691,9 @@ subroutine SCO2Residual(snes,xx,r,realization,pm_well,debug,ierr)
                         cur_well%well_grid%bottom_seg_index)
           ghosted_end = ghosted_id * option%nflowdof
           if (cur_well%well%total_rate < 0.d0) then
-            accum_p2(ghosted_end) = cur_well%well%total_rate
+            accum_t_p2(ghosted_end) = cur_well%well%total_rate
           else
-            accum_p2(ghosted_end) = cur_well%well%th_qg + cur_well%well%th_ql
+            accum_t_p2(ghosted_end) = cur_well%well%th_qg + cur_well%well%th_ql
           endif
           r_p(ghosted_end) = 0.d0
         endif
@@ -1696,7 +1701,7 @@ subroutine SCO2Residual(snes,xx,r,realization,pm_well,debug,ierr)
       enddo
     endif
   endif
-  call VecRestoreArray(field%flow_accum2, accum_p2, ierr);CHKERRQ(ierr)
+  call VecRestoreArray(field%flow_accum_tpdt, accum_t_p2, ierr);CHKERRQ(ierr)
 
   ! Interior Flux Terms -----------------------------------
   connection_set_list => grid%internal_connection_set_list

@@ -492,6 +492,25 @@ subroutine RTSetup(realization)
     endif
   endif
 
+  ! read mobilities if database is specified
+  if (len_trim(reaction%mobility_database_filename) > 0) then
+    call ReactionReadMobilityDatabase(reaction,option)
+  endif
+  if (reaction%elec_cond_method == ELEC_COND_MOBILITY .and. &
+      .not.associated(reaction%primary_spec_mobility)) then
+    option%io_buffer = 'A database must be read prescribing the mobility &
+      &of all primary and secondary aqueous species (using the &
+      &MOBILITY_DATABASE card) to calculate fluid electrical conductivity.'
+    call PrintErrMsg(option)
+  endif
+  if (reaction%print%electrical_conductivity .and. &
+      Uninitialized(reaction%elec_cond_method)) then
+    option%io_buffer = 'An ELECTRICAL_CONDUCTIVITY_METHOD must be &
+      &specified in order to output ELECTRICAL_CONDUCTIVITY from the &
+      &reactive transport process model.'
+    call PrintErrMsg(option)
+  endif
+
   list => realization%output_option%output_snap_variable_list
   call RTSetPlotVariables(list,reaction,option, &
                           realization%output_option%tunit)
@@ -540,6 +559,7 @@ subroutine RTComputeMassBalance(realization,num_cells,max_size,sum_mol,cell_ids)
   use Field_module
   use Grid_module
   use Reaction_Gas_module
+  use Secondary_Continuum_Aux_module
 
 
   class(realization_subsurface_type) :: realization
@@ -554,6 +574,8 @@ subroutine RTComputeMassBalance(realization,num_cells,max_size,sum_mol,cell_ids)
   type(global_auxvar_type), pointer :: global_auxvars(:)
   type(reactive_transport_auxvar_type), pointer :: rt_auxvars(:)
   type(material_auxvar_type), pointer :: material_auxvars(:)
+  type(sec_transport_type), pointer :: rt_sec_transport_vars(:)
+  type(reactive_transport_auxvar_type), pointer :: rtsec
   class(reaction_rt_type), pointer :: reaction
 
   PetscReal :: sum_mol_tot(max_size)
@@ -570,6 +592,9 @@ subroutine RTComputeMassBalance(realization,num_cells,max_size,sum_mol,cell_ids)
   PetscInt :: i, icomp, imnrl, ncomp, irate, irxn, naqcomp, k
   PetscReal :: liquid_saturation, porosity, volume
   PetscReal :: tempreal
+  PetscReal :: sec_porosity
+  PetscInt  :: nsec, j
+  PetscReal :: eps, Vpri, Vsec, sumvol, wj
 
   option => realization%option
   patch => realization%patch
@@ -581,6 +606,16 @@ subroutine RTComputeMassBalance(realization,num_cells,max_size,sum_mol,cell_ids)
   rt_auxvars => patch%aux%RT%auxvars
   global_auxvars => patch%aux%Global%auxvars
   material_auxvars => patch%aux%Material%auxvars
+  nullify(rt_sec_transport_vars)
+  if (associated(patch%aux%SC_RT)) then
+     rt_sec_transport_vars => patch%aux%SC_RT%sec_transport_vars
+  endif
+
+  if (reaction%immobile%nimmobile > 0 .and. reaction%print%total_mass_kg) then
+    option%io_buffer = 'Conversion of moles to mass must be implemented &
+      &for immobile species in reactive_transport.F90:RTComputeMassBalance'
+    call PrintErrMsg(option)
+  endif
 
   sum_mol = 0.d0
   sum_mol_tot = 0.d0
@@ -642,7 +677,7 @@ subroutine RTComputeMassBalance(realization,num_cells,max_size,sum_mol,cell_ids)
           reaction%mineral%kinmnrlstoich(i,imnrl) * tempreal
       enddo
       sum_mol_by_mnrl(imnrl) = sum_mol_by_mnrl(imnrl) + tempreal
-      if (reaction%print_total_mass_kg) then
+      if (reaction%print%total_mass_kg) then
         sum_mol_by_mnrl(imnrl) = sum_mol_by_mnrl(imnrl) * &
           reaction%mineral%kinmnrl_molar_wt(imnrl) * 1.d-3
       endif
@@ -652,10 +687,7 @@ subroutine RTComputeMassBalance(realization,num_cells,max_size,sum_mol,cell_ids)
     do i = 1, reaction%immobile%nimmobile
       sum_mol_by_im(i) = sum_mol_by_im(i) + &
           rt_auxvars(ghosted_id)%immobile(i) * volume
-      if (reaction%print_total_mass_kg) then
-        option%io_buffer = 'Conversion of moles to mass must be implemented &
-          &for immobile species in reactive_transport.F90:RTComputeMassBalance'
-        call PrintErrMsg(option)
+      if (reaction%print%total_mass_kg) then
         sum_mol_by_im(i) = sum_mol_by_im(i) * &
           reaction%immobile%list%molar_weight
       endif
@@ -675,16 +707,96 @@ subroutine RTComputeMassBalance(realization,num_cells,max_size,sum_mol,cell_ids)
           ! m^3 gas
           (1.d0-liquid_saturation) * porosity * volume
       enddo
-      if (reaction%print_total_mass_kg) then
+      if (reaction%print%total_mass_kg) then
          sum_mol_by_gas(1:reaction%gas%nactive_gas) = &
            sum_mol_by_gas(1:reaction%gas%nactive_gas) * &
                                   ! 1.d-3 to convert g -> kg
            reaction%gas%actmolarwt * 1.d-3
       endif
     endif
+    ! Secondary continuum contribution
+    if (option%use_sc) then
+      if (associated(rt_sec_transport_vars)) then
+        nsec = rt_sec_transport_vars(ghosted_id)%ncells
+        if (nsec > 0) then
+          eps  = material_auxvars(ghosted_id)%secondary_prop%epsilon
+          Vpri = material_auxvars(ghosted_id)%volume
+          Vsec = (1.d0 - eps) * Vpri
+
+          sec_porosity = patch%material_property_array(patch%imat(ghosted_id))%ptr%multicontinuum%porosity
+
+          sumvol = sum(rt_sec_transport_vars(ghosted_id)%vol(1:nsec))
+          if (sumvol > 0.d0) then
+            do j = 1, nsec
+              wj = rt_sec_transport_vars(ghosted_id)%vol(j) / sumvol
+              rtsec => rt_sec_transport_vars(ghosted_id)%sec_rt_auxvar(j)
+
+              ! aqueous
+              sum_mol_aq(1:naqcomp) = sum_mol_aq(1:naqcomp) + &
+                   rtsec%total(:,LIQUID_PHASE) * &
+                   liquid_saturation * sec_porosity * (Vsec*wj) * 1.d3
+
+              ! equilibrium sorption
+              if (reaction%neqsorb > 0) then
+                sum_mol_sb(1:naqcomp) = sum_mol_sb(1:naqcomp) + &
+                     rtsec%total_sorb_eq(:) * (Vsec*wj)
+              endif
+
+              ! kinetic sorption
+              do irxn = 1, reaction%surface_complexation%nkinmrsrfcplxrxn
+                do irate = 1, reaction%surface_complexation%kinmr_nrate(irxn)
+                  sum_mol_sb(1:naqcomp) = sum_mol_sb(1:naqcomp) + &
+                       rtsec%kinmr_total_sorb(:,irate,irxn) * (Vsec*wj)
+                enddo
+              enddo
+
+              ! minerals
+              do imnrl = 1, reaction%mineral%nkinmnrl
+                tempreal = rtsec%mnrl_volfrac(imnrl) * (Vsec*wj) / &
+                           reaction%mineral%kinmnrl_molar_vol(imnrl)
+                ncomp = reaction%mineral%kinmnrlspecid(0,imnrl)
+                do i = 1, ncomp
+                  icomp = reaction%mineral%kinmnrlspecid(i,imnrl)
+                  sum_mol_mnrl(icomp) = sum_mol_mnrl(icomp) + &
+                       reaction%mineral%kinmnrlstoich(i,imnrl) * tempreal
+                enddo
+                sum_mol_by_mnrl(imnrl) = sum_mol_by_mnrl(imnrl) + tempreal
+                if (reaction%print%total_mass_kg) then
+                  sum_mol_by_mnrl(imnrl) = sum_mol_by_mnrl(imnrl) * &
+                       reaction%mineral%kinmnrl_molar_wt(imnrl) * 1.d-3
+                endif
+              enddo
+
+              ! immobile
+              do i = 1, reaction%immobile%nimmobile
+                sum_mol_by_im(i) = sum_mol_by_im(i) + rtsec%immobile(i) * (Vsec*wj)
+                if (reaction%print%total_mass_kg) then
+                  sum_mol_by_im(i) = sum_mol_by_im(i) * &
+                       reaction%immobile%list%molar_weight * 1.d-3
+                endif
+              enddo
+
+              ! gas
+              if (reaction%gas%nactive_gas > 0) then
+                sum_mol_gas(1:naqcomp) = sum_mol_gas(1:naqcomp) + &
+                     rtsec%total(:,GAS_PHASE) * &
+                     (1.d0 - liquid_saturation) * sec_porosity * (Vsec*wj) * 1.d3
+                do i = 1, reaction%gas%nactive_gas
+                  sum_mol_by_gas(i) = sum_mol_by_gas(i) + &
+                    ReactionGasPartialPresToConc(rtsec%gas_pp(i), &
+                        global_auxvars(ghosted_id)%temp) * &
+                    (1.d0 - liquid_saturation) * sec_porosity * (Vsec*wj)
+                enddo
+              endif
+
+            enddo
+          endif
+        endif
+      endif
+    endif
   enddo
 
-  if (reaction%print_total_mass_kg) then
+  if (reaction%print%total_mass_kg) then
     ! [mol] * [g/mol] * [kg/g] = [kg]
     sum_mol_aq(1:naqcomp) = sum_mol_aq(1:naqcomp) * &
       reaction%primary_spec_molar_wt(:) * 1.d-3
@@ -1185,7 +1297,7 @@ subroutine RTUpdateFixedAccumulation(realization)
   type(field_type), pointer :: field
   class(reaction_rt_type), pointer :: reaction
   type(sec_transport_type), pointer :: rt_sec_transport_vars(:)
-  PetscReal, pointer :: xx_p(:), accum_p(:)
+  PetscReal, pointer :: xx_p(:), accum_t_p(:)
   PetscInt :: local_id, ghosted_id
   PetscInt :: dof_offset, istart, iendaq, iendall
   PetscInt :: istartim, iendim
@@ -1207,7 +1319,7 @@ subroutine RTUpdateFixedAccumulation(realization)
   ! cannot use tran_xx_loc vector here as it has not yet been updated.
   call VecGetArrayRead(field%tran_xx,xx_p,ierr);CHKERRQ(ierr)
 
-  call VecGetArray(field%tran_accum,accum_p,ierr);CHKERRQ(ierr)
+  call VecGetArray(field%tran_accum_t,accum_t_p,ierr);CHKERRQ(ierr)
 
 ! Do not use RTUpdateAuxVars() as it loops over ghosted ids
 
@@ -1248,17 +1360,43 @@ subroutine RTUpdateFixedAccumulation(realization)
                         global_auxvars(ghosted_id), &
                         material_auxvars(ghosted_id), &
                         reaction,option, &
-                        accum_p(istart:iendall))
+                        accum_t_p(istart:iendall))
+
+#if defined(DEBUG_RT_RES_ACCUMULATION)
+      if (grid%nG2A(ghosted_id) == rt_debug_cell_id) then
+        print *, 'fac: ', grid%nG2A(ghosted_id)
+#if defined(DEBUG_RT_VERBOSE)
+        print *, ' vol: ', material_auxvars(ghosted_id)%volume
+        print *, ' por: ', material_auxvars(ghosted_id)%porosity
+        print *, ' lsat: ', global_auxvars(ghosted_id)%sat(LIQUID_PHASE)
+#endif
+        print *, ' Res: ', accum_t_p(istart:iendall)
+      endif
+#endif
 
     if (option%use_sc) then
-      accum_p(istart:iendall) = accum_p(istart:iendall)* &
+      accum_t_p(istart:iendall) = accum_t_p(istart:iendall)* &
         rt_sec_transport_vars(ghosted_id)%epsilon
     endif
+
+#if 0
+if (minval(dabs(accum_t_p(istart:iendall))) < 1.d-200) then
+  print *, 'Cell: ', grid%nG2A(ghosted_id)
+  print *, 'Material ID: ', patch%imat(ghosted_id)
+  print *, 'Volume: ', material_auxvars(ghosted_id)%volume
+  print *, 'Porosity: ', material_auxvars(ghosted_id)%porosity
+  print *, 'Saturation(liquid): ', global_auxvars(ghosted_id)%sat(1)
+  print *, 'Saturation(gas): ', global_auxvars(ghosted_id)%sat(2)
+  print *, 'Total Conc(liquid): ', rt_auxvars(ghosted_id)%total(:,1)
+  print *, 'Total Conc(gas): ', rt_auxvars(ghosted_id)%total(:,2)
+  print *, 'Accumulation term: ', accum_t_p(istart:iendall)
+endif
+#endif
 
   enddo
 
   call VecRestoreArrayRead(field%tran_xx,xx_p,ierr);CHKERRQ(ierr)
-  call VecRestoreArray(field%tran_accum,accum_p,ierr);CHKERRQ(ierr)
+  call VecRestoreArray(field%tran_accum_t,accum_t_p,ierr);CHKERRQ(ierr)
 
 end subroutine RTUpdateFixedAccumulation
 
@@ -2561,7 +2699,7 @@ subroutine RTResidualNonFlux(snes,xx,r,realization,ierr)
   class(realization_subsurface_type) :: realization
   PetscErrorCode :: ierr
 
-  PetscReal, pointer :: r_p(:), accum_p(:), vec_p(:)
+  PetscReal, pointer :: r_p(:), accum_t_p(:), vec_p(:)
   PetscInt :: local_id, ghosted_id
   PetscInt :: istartaq, iendaq
   PetscInt :: istartall, iendall
@@ -2623,9 +2761,9 @@ subroutine RTResidualNonFlux(snes,xx,r,realization,ierr)
 
   if (.not.option%transport%steady_state) then
 #if 1
-    call VecGetArray(field%tran_accum,accum_p,ierr);CHKERRQ(ierr)
-    r_p = r_p - accum_p / option%tran_dt
-    call VecRestoreArray(field%tran_accum,accum_p,ierr);CHKERRQ(ierr)
+    call VecGetArrayRead(field%tran_accum_t,accum_t_p,ierr);CHKERRQ(ierr)
+    r_p = r_p - accum_t_p / option%tran_dt
+    call VecRestoreArrayRead(field%tran_accum_t,accum_t_p,ierr);CHKERRQ(ierr)
     ! Accumulation terms ------------------------------------
     do local_id = 1, grid%nlmax  ! For each local node do...
       ghosted_id = grid%nL2G(local_id)
@@ -2645,6 +2783,11 @@ subroutine RTResidualNonFlux(snes,xx,r,realization,ierr)
 #if defined(DEBUG_RT_RES_ACCUMULATION)
       if (grid%nG2A(ghosted_id) == rt_debug_cell_id) then
         print *, 'rac: ', grid%nG2A(ghosted_id)
+#if defined(DEBUG_RT_VERBOSE)
+        print *, ' vol: ', material_auxvars(ghosted_id)%volume
+        print *, ' por: ', material_auxvars(ghosted_id)%porosity
+        print *, ' lsat: ', global_auxvars(ghosted_id)%sat(LIQUID_PHASE)
+#endif
         print *, ' Res: ', Res
       endif
 #endif

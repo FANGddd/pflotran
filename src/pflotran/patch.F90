@@ -81,6 +81,7 @@ module Patch_module
     type(strata_list_type), pointer :: strata_list
     type(observation_list_type), pointer :: observation_list
     type(integral_flux_list_type), pointer :: integral_flux_list
+    type(integral_flux_list_type), pointer :: conservation_integral_flux_list
 
     ! Pointers to objects in mother realization object
     type(field_type), pointer :: field
@@ -194,6 +195,8 @@ function PatchCreate()
   call ObservationInitList(patch%observation_list)
   allocate(patch%integral_flux_list)
   call IntegralFluxInitList(patch%integral_flux_list)
+  allocate(patch%conservation_integral_flux_list)
+  call IntegralFluxInitList(patch%conservation_integral_flux_list)
   allocate(patch%strata_list)
   call StrataInitList(patch%strata_list)
 
@@ -294,7 +297,7 @@ subroutine PatchProcessCouplers(patch,flow_conditions,transport_conditions, &
         len_trim(coupler%name) == 0) then
       option%io_buffer = 'All BOUNDARY_CONDITIONs &
         &must be named in the input file to differentiate &
-        &MASS_BALANCE outputs.'
+        &CONSERVATION and/or MASS_BALANCE outputs.'
       call PrintErrMsg(option)
     endif
 
@@ -598,6 +601,16 @@ subroutine PatchProcessCouplers(patch,flow_conditions,transport_conditions, &
   coupler => patch%prescribed_condition_list%first
   do
     if (.not.associated(coupler)) exit
+
+    ! ensure named for mass balance output
+    if (option%compute_mass_balance_new .and. &
+        len_trim(coupler%name) == 0) then
+      option%io_buffer = 'All PRESCRIBED_CONDITIONs &
+        &must be named in the input file to differentiate &
+        &CONSERVATION and/or MASS_BALANCE outputs.'
+      call PrintErrMsg(option)
+    endif
+
     ! pointer to region
     coupler%region => RegionGetPtrFromList(coupler%region_name, &
                                            patch%region_list)
@@ -667,6 +680,10 @@ subroutine PatchProcessCouplers(patch,flow_conditions,transport_conditions, &
                            &PRESCRIBED_CONDITION: ' // trim(coupler%name) // '.'
         call PrintErrMsg(option)
       endif
+    endif
+    if (option%compute_mass_balance_new) then
+      option%flow%store_fluxes = PETSC_TRUE
+      option%transport%store_fluxes = PETSC_TRUE
     endif
     coupler => coupler%next
   enddo
@@ -966,6 +983,25 @@ subroutine PatchInitCouplerAuxVars(coupler_list,patch,option)
         if (coupler%itype == INITIAL_COUPLER_TYPE .or. &
             coupler%itype == BOUNDARY_COUPLER_TYPE .or. &
             coupler%itype == PRESCRIBED_COUPLER_TYPE) then
+
+          if (coupler%itype == PRESCRIBED_COUPLER_TYPE) then
+            select case(option%iflowmode)
+              case(NULL_MODE)
+              case(RICHARDS_MODE,RICHARDS_TS_MODE,TH_MODE,TH_TS_MODE)
+              case default
+                option%io_buffer = 'PRESCRIBED_CONDITIONs are not supported by &
+                  &flow mode: ' // trim(option%flowmode)
+                call PrintErrMsg(option)
+            end select
+            select case(option%itranmode)
+              case(NULL_MODE)
+              case(RT_MODE)
+              case default
+                option%io_buffer = 'PRESCRIBED_CONDITIONs are not supported by &
+                  &transport mode: ' // trim(option%tranmode)
+                call PrintErrMsg(option)
+            end select
+          endif
 
           if (associated(coupler%flow_condition%pressure) .or. &
               associated(coupler%flow_condition%concentration) .or. &
@@ -7707,7 +7743,7 @@ subroutine PatchGetVariable1(patch,field,reaction_base,option, &
          SECONDARY_ACTIVITY_COEF,PRIMARY_KD,TOTAL_SORBED,TOTAL_SORBED_MOBILE, &
          AGE,TOTAL_BULK,IMMOBILE_SPECIES,WATER_ACTIVITY_COEFFICIENT, &
          GAS_CONCENTRATION,GAS_PARTIAL_PRESSURE,REACTION_AUXILIARY, &
-         IONIC_STRENGTH)
+         IONIC_STRENGTH,AQUEOUS_ELECTRICAL_CONDUCTIVITY)
 
       select case(ivar)
         case(PH)
@@ -8002,6 +8038,15 @@ subroutine PatchGetVariable1(patch,field,reaction_base,option, &
             ghosted_id = grid%nL2G(local_id)
             vec_ptr(local_id) = &
               RIonicStrength(patch%aux%RT%auxvars(ghosted_id),reaction)
+          enddo
+        case(AQUEOUS_ELECTRICAL_CONDUCTIVITY)
+          do local_id=1,grid%nlmax
+            ghosted_id = grid%nL2G(local_id)
+            vec_ptr(local_id) = &
+              RElectricalConductivity(patch%aux%RT%auxvars(ghosted_id), &
+                                  patch%aux%Global%auxvars(ghosted_id), &
+                                  patch%aux%Material%auxvars(ghosted_id), &
+                                  reaction)
           enddo
         case(REACTION_AUXILIARY)
           do local_id=1,grid%nlmax
@@ -9293,7 +9338,7 @@ function PatchGetVariableValueAtCell(patch,field,reaction_base,option, &
          TOTAL_SORBED_MOBILE,AGE,TOTAL_BULK, &
          WATER_ACTIVITY_COEFFICIENT, &
          IMMOBILE_SPECIES,GAS_CONCENTRATION,GAS_PARTIAL_PRESSURE, &
-         REACTION_AUXILIARY,IONIC_STRENGTH)
+         REACTION_AUXILIARY,IONIC_STRENGTH,AQUEOUS_ELECTRICAL_CONDUCTIVITY)
 
       select case(ivar)
         case(PH)
@@ -9453,6 +9498,11 @@ function PatchGetVariableValueAtCell(patch,field,reaction_base,option, &
           endif
         case(IONIC_STRENGTH)
           value = RIonicStrength(patch%aux%RT%auxvars(ghosted_id),reaction)
+        case(AQUEOUS_ELECTRICAL_CONDUCTIVITY)
+          value = RElectricalConductivity(patch%aux%RT%auxvars(ghosted_id), &
+                                      patch%aux%Global%auxvars(ghosted_id), &
+                                      patch%aux%Material%auxvars(ghosted_id), &
+                                      reaction)
         case(REACTION_AUXILIARY)
           value = patch%aux%RT%auxvars(ghosted_id)%auxiliary_data(isubvar)
         case default
@@ -12304,6 +12354,7 @@ subroutine PatchDestroy(patch)
 
   call ObservationDestroyList(patch%observation_list)
   call IntegralFluxDestroyList(patch%integral_flux_list)
+  call IntegralFluxDestroyList(patch%conservation_integral_flux_list)
   call StrataDestroyList(patch%strata_list)
 
   call AuxDestroy(patch%aux)

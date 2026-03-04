@@ -238,6 +238,7 @@ io_obj = \
 	${common_src}hdf5_aux.o \
 	${common_src}output.o \
 	${common_src}output_common.o \
+	${common_src}output_conservation.o \
 	${common_src}output_ekg.o \
 	${common_src}output_hdf5.o \
 	${common_src}output_obs_h5.o \
@@ -332,6 +333,7 @@ geomech_obj = \
 	${common_src}geomechanics_force.o \
 	${common_src}geomechanics_global.o \
 	${common_src}geomechanics_global_aux.o\
+	${common_src}geomechanics_linear_aux.o\
 	${common_src}geomechanics_material.o \
 	${common_src}geomechanics_patch.o \
 	${common_src}geomechanics_region.o \

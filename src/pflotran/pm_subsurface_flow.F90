@@ -557,6 +557,7 @@ subroutine PMSubsurfaceFlowSetSoilRefPres(realization)
   use Realization_Subsurface_class
   use Realization_Base_class
   use Patch_module
+  use Petsc_Utility_module
   use Discretization_module
   use Grid_module
   use Material_Aux_module
@@ -676,9 +677,7 @@ subroutine PMSubsurfaceFlowSetSoilRefPres(realization)
     call PrintErrMsg(option)
   endif
 
-  if (.not.PetscObjectIsNull(dataset_vec)) then
-    call VecDestroy(dataset_vec,ierr);CHKERRQ(ierr)
-  endif
+  call PUVecDestroy(dataset_vec)
 
 end subroutine PMSubsurfaceFlowSetSoilRefPres
 
@@ -1067,6 +1066,13 @@ subroutine PMSubsurfaceFlowUpdateSolution(this)
     call IntegralFluxUpdate(this%realization%patch%integral_flux_list, &
                             this%realization%patch%internal_flow_fluxes, &
                             this%realization%patch%boundary_flow_fluxes, &
+                            this%realization%patch%ss_flow_fluxes, &
+                            INTEGRATE_FLOW,this%option)
+    call IntegralFluxUpdate(this%realization%patch% &
+                              conservation_integral_flux_list, &
+                            this%realization%patch%internal_flow_fluxes, &
+                            this%realization%patch%boundary_flow_fluxes, &
+                            this%realization%patch%ss_flow_fluxes, &
                             INTEGRATE_FLOW,this%option)
   endif
   ! end from RealizationUpdate()
