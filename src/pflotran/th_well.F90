@@ -85,8 +85,10 @@ subroutine THWellSetup(pm_well_base,realization)
   select case(grid%itype)
     case(STRUCTURED_GRID)
     case default
-      option%io_buffer = 'THWell currently supports only structured grids.'
-      call PrintErrMsg(option)
+      if (pm_well%iscenario /= 4) then
+        option%io_buffer = 'THWell currently supports only structured grids.'
+        call PrintErrMsg(option)
+      endif
   end select
 
   pm_well%realization_base => realization
