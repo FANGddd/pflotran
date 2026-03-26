@@ -329,6 +329,7 @@ subroutine THWellSetup(pm_well_base,realization)
         connection_set%dist(2,iconn) = dy/tempreal
         connection_set%dist(3,iconn) = dz/tempreal
         connection_set%dist(-1,iconn) = UNINITIALIZED_DOUBLE
+        connection_set%area(iconn) = pipe_cross_sectional_area
         if (i == 1) then
           dx = pm_well%well_grid%h(i)%x - pm_well%well_grid%tophole(1)
           dy = pm_well%well_grid%h(i)%y - pm_well%well_grid%tophole(2)
@@ -338,6 +339,7 @@ subroutine THWellSetup(pm_well_base,realization)
           bc_connection_set%dist(-1,1) = UNINITIALIZED_DOUBLE
           bc_connection_set%dist(0,1) = tempreal
           bc_connection_set%dist(1:3,1) = [dx,dy,dz]/tempreal
+          bc_connection_set%area(1) = pipe_cross_sectional_area
         endif
         if (i == num_connections) then
           dx = pm_well%well_grid%h(i+1)%x - pm_well%well_grid%bottomhole(1)
@@ -348,6 +350,7 @@ subroutine THWellSetup(pm_well_base,realization)
           bc_connection_set%dist(-1,2) = UNINITIALIZED_DOUBLE
           bc_connection_set%dist(0,2) = tempreal
           bc_connection_set%dist(1:3,2) = [dx,dy,dz]/tempreal
+          bc_connection_set%area(2) = pipe_cross_sectional_area
         endif
       enddo
       do i = 1, num_well_cells
