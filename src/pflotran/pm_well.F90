@@ -3747,7 +3747,9 @@ subroutine PMWellReadGrid(well_grid,input,option,keyword,error_string,found)
                                error_string)
         !-----------------------------
           case('RESERVOIR_CONNECTION_REGION')
-            call InputReadWord(input,option,well_grid%connections_region_name,PETSC_TRUE)
+            call InputReadWord(input,option, &
+                               well_grid%connections_region_name, &
+                               PETSC_TRUE)
             well_grid%connect_via_region = PETSC_TRUE
         !-----------------------------
           case('CASING')
@@ -3864,8 +3866,8 @@ subroutine PMWellReadGrid(well_grid,input,option,keyword,error_string,found)
                         temp_casing(nsegments) = PETSC_FALSE
                       case default
                         option%io_buffer = "Error in constructing &
-                            &WELL_TRAJECTORY: please specify &
-                            &whether each segment is CASED or SCREENED/UNCASED."
+                          &WELL_TRAJECTORY: please specify &
+                          &whether each segment is CASED or SCREENED/UNCASED."
                         call PrintErrMsg(option)
                     end select
                     allocate(deviated_well_segment%casing(nsegments))
@@ -4073,6 +4075,8 @@ subroutine PMWellReadGrid(well_grid,input,option,keyword,error_string,found)
                 nullify(deviated_well_segment)
             call InputPopBlock(input,option)
         !-----------------------------
+          case default
+            call InputKeywordUnrecognized(input,word,error_string,option)
         end select
       enddo
       call InputPopBlock(input,option)
